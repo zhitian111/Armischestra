@@ -1,10 +1,14 @@
 # Armischestra · 艾露猫大战黑龙
 
+在 Windows 上双击 [启动控制台.cmd](启动控制台.cmd)，或打开编辑器里的「演出控制台」。默认展示离线照片和定位记录，可在同一页面播放全流程模拟，或切换到实机操作。详见[演出控制台使用说明](docs/console.md)。
+
+**本次实验室验收** 使用 [原棋盘重排工程](examples/schrade-lab.armischestra.json)。请先看[实拍回放和返场清单](docs/acceptance.md)。在有本地归档的电脑运行 `python -m armischestra.acceptance`，可离线复核手机抖动、平铺转正、全场演出和自动归位。下方的通用剧本和印品供编辑参考。
+
 当前剧目是[《修雷德的最后一串团子》演出本](docs/修雷德的最后一串团子.md)。一个垂直吸盘操演十二张纸卡。七回合约 3 分 40 秒，呆猫与黑龙从 2:3 打到 1:0。棋盘上沿有双方的实体血槽及弃血区，下沿有吐息、换偶、刀光和甩尾的候场位。[开场摆位图](examples/score.synthetic.png)可供布景时对照。直接打开[离线回放](rehearsal.html)，或将[完整工程](examples/schrade.armischestra.json)导入编辑器改戏。剧本使用棋盘 XY 毫米坐标，升降只有 `high` 和 `low` 两档。现在可以用 Python 3.10 或更高版本在电脑上排练，离线排练只依赖标准库。
 
 ## 用可视化编辑器编排
 
-在项目目录运行 `python3 -m armischestra editor`，打开 **http://127.0.0.1:8765/**。编辑器随本地 Python 服务运行，自带一场可以修改的示例剧。
+在项目目录运行 `python3 -m armischestra editor`，打开 **http://127.0.0.1:8765/**。编辑器默认打开适配实测可达范围的[原棋盘重排稿](docs/schrade-lab.md)。「摆位与标定」列出开场纸卡、定位贴纸和标定码的毫米坐标，并可直接选择打印摆位叠层或标定码。
 
 1. **摆角色和道具**。在“候场区”设置预置区域；纸卡可标为角色或道具。在棋盘上拖动角色，或输入起点的毫米坐标。在角色设置中上传自己的画，设置卡片的印刷宽高、标记编号，以及标记中心到吸取点的偏移。坐标表示吸取点。示意立绘可换成你的彩印原图。
    在血条设置中可为角色划定血区，自动生成指定格数的红方块，也可绑定已做好的纸卡。开场把它们摆在本方槽内，用普通吸移将一块送进弃血区即可扣一格；最后一块离开后显示零血。
@@ -23,7 +27,7 @@ python3 -m armischestra rehearse --project 我的剧场.json --replay 我的预�
 .venv/bin/python -m armischestra perform 我的剧场.json --calibration hardware.local.json --device dobot.local.json --sdk-dir /path/to/TCP-IP-4Axis-Python
 ```
 
-使用固定手机自动对齐 XY 时，在前端「部署与标定」打印四个棋盘码和一个吸盘码，按图安装。首次建立镜头档案，手动测定高低 Z；之后每次开场自动采点并预检路线。两场之间挪动手机可以复用同一镜头档案。命令和现场配置见 [自动 XY 部署说明](docs/dobot.md#自动-xy-标定与演前预检) 和 [自动标定配置模板](examples/hardware.auto.template.json)。
+首次设置视觉时，在前端「摆位与标定」打印棋盘码和吸盘码，建立镜头档案，测定高低 Z。手机可轻微抖动，棋盘与机械臂底座要保持相对固定。可先用 `scan` 只读相机，查看每张纸卡的吸点和转正角度。启用 `--lens` 和 `--initialize-only` 后，机械臂把正面朝上、角度任意的分散纸卡逐张转正、摆放和复核。已知张数的平整纸堆可加 `--piles` 逐层分拣。演出和归位使用固定坐标。详见 [开场自动摆位](docs/dobot.md#开场自动摆位) 和 [自动标定配置模板](examples/hardware.auto.template.json)。
 
 [Dobot 接入说明](docs/dobot.md)列出适配型号、官方 SDK 版本、坐标系、气阀接线配置、相机来源和首次测试步骤。[标定模板](examples/hardware.template.json)和[设备模板](examples/dobot.template.json)分别记录场地测量值和设备设置。网页预演只使用本地模拟器。舞台尺寸与卡片尺寸均为毫米，虚拟时长由模拟速度估算。
 

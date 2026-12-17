@@ -1,0 +1,5 @@
+{
+  "size_mm": [380, 296],
+  "high": {"reachable": [], "blocked": []},
+  "low": {"reachable": [], "blocked": []}
+}

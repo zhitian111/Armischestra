@@ -4,6 +4,7 @@ import binascii
 from dataclasses import dataclass
 from pathlib import Path
 
+from .initialization import check_landings
 from .motion import Motion, Point
 from .show import Show, Stage, load_json, parse_show, parse_stage, perform, xy
 from .simulation import Simulation
@@ -26,6 +27,8 @@ def parse_project(raw):
     try:
         stage = parse_stage(raw["stage"])
         show = parse_show(raw["show"], stage)
+        if raw["stage"].get("card_margin_mm", 0) > 0:
+            check_landings(stage, show)
         reserves = raw["stage"].get("reserves", [])
         if not isinstance(reserves, list):
             raise ValueError("候场区应为矩形区域列表")
@@ -86,6 +89,6 @@ def rehearse(stage, show):
     sim = Simulation(stage.width, stage.height,
                      {name: actor.start for name, actor in stage.actors.items()}, stage.health_bars)
     motion = Motion(sim, stage.width, stage.height, wait=sim.wait,
-                    grip_seconds=0.2, release_seconds=0.1)
+                    grip_seconds=0.2, release_seconds=0.1, stack_card_thickness_mm=0.25)
     perform(show, stage, motion=motion, camera=sim, cue=sim.cue, wait=sim.wait)
     return sim

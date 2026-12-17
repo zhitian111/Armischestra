@@ -1,0 +1,119 @@
+/* Operator view shares the editor's paper, ink and brass palette. */
+main:has(#console:not([hidden])) :is(.desk,.script-panel,#undo,#redo,#titleEdit i) { display:none }
+body:has(#console:not([hidden])) .top nav { display:none }
+body:has(#console:not([hidden])) .header-inner:after { content:"演出控制台"; font-size:13px; color:#f5cd95 }
+#stageCue { pointer-events:none; position:absolute; top:9%; width:56%; left:22%; background:#10271ee0; color:#fff3d5; padding:10px 14px; text-align:center; line-height:1.6; font-size:clamp(13px,1.1vw,18px); border-radius:8px }
+#stageCue b { display:block; color:#ffcf83; font-size:12px; margin-bottom:3px }
+#titleEdit:disabled { opacity:1 }
+#focusStage[aria-pressed=true] { background:#e1eddf }
+body:has(#console.focused:not([hidden])) .top,main:has(#console.focused:not([hidden])) .page-heading { display:none }
+main:has(#console.focused:not([hidden])) { padding:10px 14px; max-width:none }
+#console.focused[data-running=true] #liveCommands { display:none }
+@media(min-width:950px){
+  #console.focused .console-grid { height:calc(100dvh - 96px); min-height:500px }
+  #console.focused[data-live=true][data-running=false] .console-grid { height:calc(100dvh - 247px) }
+  #console.focused .vision-view { aspect-ratio:auto; flex:1 1 auto }
+}
+#console { --teal:#216756; --warning:#9d4827; --faint:#ecefe7 }
+#console .panel-heading { height:49px; flex-shrink:0; padding:0 16px }
+#console .segments { padding:4px }
+#console .segments button { padding:5px 12px }
+.operator-bar,.command-row,#toolsOffline,#toolsLive,#legend,#anchorStrip,#telemetry,.vision-caption {
+  display:flex; flex-wrap:wrap; align-items:center; gap:8px;
+}
+.operator-bar { position:sticky; top:4px; z-index:3; padding:11px 14px; margin-bottom:12px; gap:12px }
+#toolsOffline,#toolsLive { margin-left:auto }
+#connection,#jobPhase,#legend,#telemetry { font-size:12px; font-variant-numeric:tabular-nums }
+#connection { display:flex; align-items:center; gap:7px; color:var(--muted) }
+#connection:before { content:""; background:#809080; border-radius:50%; height:7px; width:7px }
+#console[data-live=true] #connection:before { background:#bc5b28 }
+#console[data-running=true] #connection:before { background:#139570; box-shadow:0 0 0 4px #12956924 }
+#console .outline { padding:8px 12px }
+#stopJob { color:white; background:#ac3c2e; border-radius:7px; padding:9px 15px }
+#stopJob:disabled { background:#e4d8d0; opacity:1; color:#876d5d }
+#liveCommands { padding:13px 16px; margin-bottom:12px }
+#liveCommands .btn-gold { margin-left:0 }
+#liveHint,#telemetry { margin-top:10px; font-size:12px; line-height:1.55; color:#59695c }
+#telemetry:empty { display:none }
+#telemetry span { border-radius:5px; padding:3px 8px; background:#edf0e9; color:#324a3b }
+#consoleError { background:#fff0e4; color:#963f1e; padding:10px 14px; border:1px solid #f0c6aa; border-radius:8px; margin-bottom:12px; overflow-wrap:anywhere }
+.console-grid { display:grid; grid-template-columns:minmax(0,1fr) clamp(305px,27vw,380px); gap:14px }
+.visual-panel,.detection-panel { display:flex; flex-direction:column; min-width:0 }
+.vision-view { position:relative; min-height:310px; aspect-ratio:16/9; flex:1 0 auto; background:#182b24; overflow:hidden }
+#frame,#overlay { position:absolute; width:100%; height:100%; inset:0; object-fit:contain; display:block }
+#overlay [data-id] { cursor:pointer }
+#viewLabel { position:absolute; left:14px; top:12px; color:#fffbed; font-size:12px; padding:5px 10px; background:#102820d9; border-radius:5px; pointer-events:none }
+#emptyView { position:absolute; inset:0; display:grid; place-items:center; color:#d1e1d1; padding:24px; text-align:center }
+.vision-caption { padding:12px 16px; gap:7px 16px; line-height:1.65; font-size:13px; color:#46584c }
+#legend { gap:13px; color:#637066 }
+#legend span { display:inline-flex; align-items:center; gap:5px }
+#legend span:before { content:""; width:9px; height:9px; background:var(--swatch); border-radius:2px }
+#visualHint { flex:1 1 300px; text-align:right }
+#foundCount { font-size:14px; color:var(--teal) }
+#anchorStrip { padding:10px 13px; border-bottom:1px solid var(--line); gap:5px; font-size:12px; color:#63736a }
+#anchorStrip span { padding:4px 6px; border-radius:4px; color:#747d74; background:#eeeee8; font:12px var(--mono) }
+#anchorStrip .seen { background:#dceee6; color:var(--teal); font-weight:700 }
+#anchorStrip .lost { background:#fce6d4; color:#a74722 }
+#anchorStrip span:last-child { margin-left:auto }
+#showScore { padding:12px 14px; border-bottom:1px solid var(--line); background:#fdf9ef; display:grid; gap:8px; font-size:12px }
+#showScore .hp-meter { justify-content:space-between; gap:4px }
+#showScore .hp-meter span { margin-left:auto }
+#showScore .hp-meter strong { min-width:31px; text-align:right }
+#showScore small { font-size:12px; color:#6e533d; padding-top:3px }
+#listLabel,.detection { display:grid; grid-template-columns:1fr 91px 58px; font-size:12px; align-items:center; gap:6px; text-align:right }
+#listLabel { padding:8px 14px; color:#68736b; background:#f6f6f0 }
+#listLabel :first-child { text-align:left }
+#detections { flex:1 0 275px; height:0; overflow:auto; scrollbar-width:thin }
+.detection { width:100%; padding:7px 14px; border-bottom:1px solid #eceee7; font-weight:500; font-variant-numeric:tabular-nums }
+.detection[aria-pressed=true] { background:#e6f0e7; box-shadow:inset 3px 0 var(--teal) }
+.detection:hover { background:#f3f5ed }
+.detection b { display:inline-block; text-align:left; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.detection i { display:inline-block; border-radius:4px; padding:3px 0; min-width:25px; margin-right:7px; text-align:center; color:#155d46; font:600 11px var(--mono); background:#d9ede1 }
+.detection.dim { color:#818779 }
+.detection.dim i { color:#888f86; background:#f0f1ec }
+.detection.warn { color:var(--warning) }
+.detection.warn i { color:var(--warning); background:#fbe8d8 }
+#cardDetail { padding:11px 14px; border-top:1px solid var(--line); font-size:12px; line-height:1.8; background:#f6f7f1; min-height:69px }
+#cardDetail strong { margin-right:10px; font-size:13px }
+#playback { padding:12px 14px 0 }
+#demoSeek { flex:1; min-width:55px; accent-color:var(--teal) }
+#demoTime { font:12px var(--mono) }
+#demoSpeed { padding:4px; border:1px solid var(--line); border-radius:5px; background:transparent }
+#chapters { margin-top:7px; gap:4px }
+#chapters button { background:#edf0e8; border-radius:4px; padding:4px 9px; color:#46604f; font-size:12px }
+.event-panel { margin-top:14px }
+#cueLive { font-size:15px; padding:12px 16px; line-height:1.5; color:#244536; font-weight:600 }
+#jobLog { max-height:175px; padding:0 16px 12px; overflow:auto; color:#607064; font-size:13px; line-height:1.9; white-space:pre-wrap; overflow-wrap:anywhere }
+#configBox { width:min(680px,96vw) }
+#configFields { display:grid; grid-template-columns:repeat(3,1fr); gap:10px; margin:15px 0 }
+#configFields label { display:grid; gap:5px; font-size:12px; color:#435449; min-width:0 }
+#configFields input,#pairs { width:100%; padding:8px; border:1px solid var(--line); border-radius:6px; min-width:0; color:var(--ink); background:white }
+#configFields .stream { grid-column:span 2 }
+#configFields .config-line { grid-column:1/-1; color:#496451; font-weight:600; font-size:13px; padding:7px 0; border-bottom:1px solid var(--line) }
+#pairEditor { font-size:13px; line-height:1.7 }
+#pairEditor summary { cursor:pointer; font-weight:bold }
+#confirmBox p,#confirmBox label { line-height:1.7; font-size:14px; margin-top:14px; white-space:pre-wrap; overflow-wrap:anywhere }
+#confirmBox label { display:block; background:#f3f4eb; padding:10px; border-radius:7px }
+#confirmNote { color:#984324 }
+@media(max-width:940px){
+  .console-grid { grid-template-columns:minmax(0,1fr) 300px }
+  #console .segments button { padding:5px 8px }
+  .operator-bar { gap:8px }
+  #visualHint { text-align:left }
+}
+@media(max-width:790px){
+  .page-heading { flex-wrap:wrap }
+  .console-grid { grid-template-columns:minmax(0,1fr) }
+  .operator-bar { padding:9px; top:0 }
+  #toolsLive,#toolsOffline { margin-left:0 }
+  #console .panel-heading { padding:0 10px }
+  .vision-view { min-height:220px }
+  #stageCue { top:0; width:100%; left:0; font-size:12px; padding:4px; border-radius:0; line-height:1.35 }
+  #stageCue b { display:none }
+  .vision-view:has(#stageCue:not([hidden])) #viewLabel { display:none }
+  #listLabel,.detection { grid-template-columns:minmax(90px,1fr) 93px 62px }
+  #detections { height:auto; flex:1 1 auto }
+  #configFields { grid-template-columns:repeat(2,1fr) }
+  #console .outline,#stopJob { padding:7px 9px }
+  .toolbar { flex-wrap:wrap }
+}

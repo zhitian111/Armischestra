@@ -4,8 +4,10 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <meta name="theme-color" content="#202d2a" />
+    <link rel="icon" href="data:," />
     <title>Armischestra · 剧场工作台</title>
     <link rel="stylesheet" href="./style.css" />
+    <link rel="stylesheet" href="./console.css" />
   </head>
   <body>
     <header class="top">
@@ -56,7 +58,8 @@
           </button>
         </div>
         <div class="toolbar">
-          <button id="deployment" class="outline">部署与标定</button>
+          <button id="controlToggle" class="primary"><i data-icon="target"></i><span>演出控制台</span></button>
+          <button id="deployment" class="outline">摆位与标定</button>
           <button id="undo" class="square" title="撤销" aria-label="撤销">
             <i data-icon="undo"></i></button
           ><button id="redo" class="square" title="重做" aria-label="重做">
@@ -64,6 +67,83 @@
           </button>
         </div>
       </div>
+      <section id="console" aria-label="演出控制台" hidden>
+        <div class="operator-bar panel">
+          <div class="segments" aria-label="数据来源">
+            <button id="offlineMode" aria-pressed="true">离线演示</button>
+            <button id="liveMode" aria-pressed="false">实机操作</button>
+          </div>
+          <span id="connection" role="status">未连接设备</span>
+          <button class="outline" id="focusStage" aria-pressed="false">演示视图</button>
+          <div id="toolsOffline">
+            <button id="loadPhoto" class="outline"><i data-icon="image"></i>回看实拍</button>
+            <button id="simulate" class="primary"><i data-icon="play"></i>模拟全流程</button>
+          </div>
+          <div id="toolsLive" hidden>
+            <button id="settings" class="outline"><i data-icon="sliders"></i>设备与标定</button>
+            <button class="outline" data-action="status">读取状态</button>
+            <button id="stopJob" disabled>■ 停止任务</button>
+          </div>
+        </div>
+        <div id="liveCommands" class="panel" hidden>
+          <div class="command-row">
+            <button data-action="preview" class="outline">相机取景</button>
+            <button data-action="scan" class="primary"><i data-icon="target"></i>识别纸卡</button>
+            <button data-action="register" class="outline">自动标定 XY</button>
+            <button data-action="preflight" class="outline">路线预检</button>
+            <button data-action="arrange" class="outline">仅摆位</button>
+            <button data-action="perform" class="primary">固定坐标演出</button>
+            <button data-action="full" class="btn-gold">摆位并演出</button>
+          </div>
+          <div id="liveHint"></div>
+          <div id="telemetry"></div>
+        </div>
+        <p id="consoleError" role="alert" hidden></p>
+        <div class="console-grid">
+          <article class="panel visual-panel">
+            <div class="panel-heading">
+              <h2><i data-icon="target"></i>视觉定位</h2>
+              <div class="segments">
+                <button id="showPhoto" aria-pressed="true">识别画面</button>
+                <button id="showMap" aria-pressed="false">棋盘坐标</button>
+              </div>
+            </div>
+            <div class="vision-view">
+              <img id="frame" alt="本次取景" hidden />
+              <svg id="overlay" role="img" aria-label="定位码轮廓与编号"></svg>
+              <div id="emptyView">正在读取本机照片…</div>
+              <span id="viewLabel"></span>
+              <div id="stageCue" hidden></div>
+            </div>
+            <div id="playback" hidden>
+              <div class="command-row">
+                <button class="primary" id="demoPlay">暂停</button>
+                <input type="range" id="demoSeek" aria-label="模拟进度" min="0" max="10000" value="0" />
+                <span id="demoTime"></span>
+                <select id="demoSpeed" aria-label="模拟倍速">
+                  <option value="1">1×</option><option value="4">4×</option>
+                  <option value="8" selected>8×</option><option value="16">16×</option>
+                </select>
+              </div>
+              <div id="chapters" class="command-row"></div>
+            </div>
+            <div class="vision-caption"><div id="legend"></div><span id="visualHint"></span></div>
+          </article>
+          <aside class="panel detection-panel">
+            <div class="panel-heading"><h2>纸卡识别</h2><b id="foundCount"></b></div>
+            <div id="anchorStrip"></div>
+            <div id="showScore" hidden></div>
+            <div id="listLabel"></div>
+            <div id="detections"></div>
+            <div id="cardDetail"></div>
+          </aside>
+        </div>
+        <div class="panel event-panel">
+          <div class="panel-heading"><h2><i data-icon="sequence"></i>执行记录</h2><span id="jobPhase"></span></div>
+          <p id="cueLive"></p>
+          <div id="jobLog"></div>
+        </div>
+      </section>
       <section class="desk">
         <article class="panel stage-panel">
           <div class="panel-heading">
@@ -139,6 +219,31 @@
         </div>
       </section>
     </main>
+    <dialog id="configBox">
+      <form class="dialog-shell" id="configForm">
+        <div class="dialog-heading"><h2>设备与标定</h2><button class="icon-button" type="button" id="configClose" aria-label="关闭"><i data-icon="close"></i></button></div>
+        <p id="filesReady" class="dialog-text"></p>
+        <div id="configFields"></div>
+        <details id="pairEditor">
+          <summary id="pairSummary">手动填写实测 XY</summary>
+          <p>每行填写棋盘 X、棋盘 Y、机械臂 X、机械臂 Y，空格分隔。至少三组分散、不共线的实测点。清空后保存可取消映射。</p>
+          <textarea rows="4" id="pairs" aria-label="实测 XY 标定点" spellcheck="false"></textarea>
+        </details>
+        <p class="dialog-error" id="configError" role="alert"></p>
+        <div class="dialog-foot"><button class="primary">保存到本机</button></div>
+      </form>
+    </dialog>
+    <dialog id="confirmBox">
+      <form id="confirmForm" class="dialog-shell" method="dialog">
+        <h2 id="confirmTitle"></h2>
+        <p id="confirmSummary"></p><p id="confirmNote"></p>
+        <label><input id="ready" type="checkbox" required /> <span id="readyLabel"></span></label>
+        <div class="dialog-foot">
+          <button type="button" class="outline" id="decline">取消</button>
+          <button class="primary" id="approve" disabled>确认执行</button>
+        </div>
+      </form>
+    </dialog>
     <dialog id="dialog">
       <form method="dialog" class="dialog-shell" id="dialogForm">
         <div class="dialog-heading">

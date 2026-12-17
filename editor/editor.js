@@ -1,4 +1,5 @@
 import { deploymentGuide } from "./deployment.js";
+import { setupConsole } from "./console.js";
 import { marker, printStage } from "./print.js";
 
 import {
@@ -321,7 +322,10 @@ function renderSide() {
       field("格距 mm", num("cell", s.cell_mm, 0.1)) +
       field("放置容差 mm", num("tol", s.placement_tolerance_mm, 0)) +
       "</div>" +
+      field("纸卡每边余量 mm", num("cardMargin", s.card_margin_mm ?? 0, 0)) +
+      "<p>余量用于检查开场、落位和归位间隙，印刷尺寸保持不变。填 0 可关闭编辑器的间隙检查。</p>" +
       coordinateFields("相机遮挡时的避让位置 mm", "park", s.park_mm) +
+      `<p><label><input type="checkbox" id="resetAfterShow" ${project.show.reset_after_show ? "checked" : ""}> 演出结束后自动归位</label></p>` +
       '<button class="outline" type="submit">应用棋盘设置</button></form>';
     $("#stageForm").onsubmit = async (e) => {
       e.preventDefault();
@@ -331,8 +335,10 @@ function renderSide() {
           size_mm: [v("sw"), v("sh")],
           cell_mm: v("cell"),
           placement_tolerance_mm: v("tol"),
+          card_margin_mm: v("cardMargin"),
           park_mm: pair("park"),
         });
+        next.show.reset_after_show = $("#resetAfterShow").checked;
         await api("/api/validate", next);
         edit(() => (project = next));
         status("棋盘设置已更新");
@@ -1242,7 +1248,7 @@ function printDialog() {
       ) +
       field(
         "打印内容",
-        '<select id="parts"><option value="all">棋盘与全部纸片</option><option value="board">棋盘背景</option><option value="actors">角色和道具纸卡</option><option value="calibration">自动标定码（棋盘四角与吸盘）</option></select>',
+        '<select id="parts"><option value="all">棋盘与全部纸片</option><option value="board">棋盘背景</option><option value="overlay">摆位叠层（用于现有棋盘）</option><option value="actors">角色和道具纸卡</option><option value="calibration">自动标定码（棋盘四角与吸盘）</option></select>',
       ) +
       '<p class="dialog-text">按 100% 实际尺寸打印。超过一页的棋盘会分成多页供拼接。</p>',
     saveBtn("生成打印图"),
@@ -1588,7 +1594,9 @@ function draw() {
     });
     ctx.restore();
   }
-  for (const [name, a] of Object.entries(s.actors)) {
+  const cardLayer = name => frame?.held === name ? Infinity : (frame?.stack_height_mm?.[name] ?? 0);
+  const cards = Object.entries(s.actors).sort(([a], [b]) => cardLayer(a)-cardLayer(b));
+  for (const [name, a] of cards) {
     const coord = frame ? frame.actors[name] : a.start_mm;
     const [x, y] = g.point([
       coord[0] - a.pickup_offset_mm[0] - (a.marker_offset_mm?.[0] || 0),
@@ -1851,14 +1859,20 @@ $("#scrub").oninput = async (e) => {
 };
 $("#titleEdit").onclick = titleDialog;
 $("#addStep").onclick = addStepDialog;
-$("#deployment").onclick = () => modal(
-  "部署与标定", deploymentGuide(project.stage.size_mm), saveBtn("打印标定码"),
-  () => {
+$("#deployment").onclick = () => {
+  const openPrint = (content) => {
     $("#dialog").close();
     printDialog();
-    $("#parts").value = "calibration";
-  },
-);
+    $("#parts").value = content;
+  };
+  modal(
+    "摆位与标定", deploymentGuide(project, marker),
+    '<button type="button" id="printTags" class="outline">打印标定码</button>' +
+    saveBtn("打印摆位叠层"),
+    () => openPrint("overlay"),
+  );
+  $("#printTags").onclick = () => openPrint("calibration");
+};
 $("#print").onclick = printDialog;
 $("#newProject").onclick = makeNew;
 $("#import").onclick = () => $("#importFile").click();
@@ -1893,6 +1907,11 @@ try {
   document
     .querySelectorAll(".top nav button")
     .forEach((b) => (b.disabled = false));
+  setupConsole(() => project, () => {
+    intent++;
+    pause();
+    pick = null;
+  });
 } catch (err) {
   $("#title").textContent = "剧本载入失败";
   status(err.message);

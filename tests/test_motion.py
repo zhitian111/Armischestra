@@ -36,8 +36,26 @@ class MotionTest(unittest.TestCase):
         self.assertEqual(self.calls, [
             (300, -10, 80), (90, 35, 80), (90, 35, 70), "suck", ("wait", 1),
             (90, 35, 80), (85, 45, 80), (80, 55, 80), (80, 55, 70),
-            "blow", ("wait", 0.2), "release", ("wait", 2), (80, 55, 80),
+            "blow", ("wait", 0.04), "release", ("wait", 2), (80, 55, 80),
         ])
+
+    def test_stack_offsets_and_interrupted_blow(self):
+        self.motion.stack_card_thickness_mm = 0.3
+        def wait(seconds):
+            if seconds == 0.04:
+                raise RuntimeError("interrupted")
+        self.motion.wait = wait
+        with self.assertRaisesRegex(RuntimeError, "interrupted"):
+            self.motion.carry(Point(10, 10), Point(30, 20), pick_layers=2, drop_layers=3)
+        self.assertIn((90, 35, 70.6), self.calls)
+        self.assertIn((80, 55, 70.9), self.calls)
+        self.assertEqual(self.calls[-2:], ["blow", "release"])
+
+    def test_shorter_configured_pulse_is_preserved(self):
+        motion = Motion(self.arm, 100, 100, blow_seconds=.02, wait=self.calls.append)
+        motion.carry(Point(10, 10), Point(30, 20))
+        i = self.calls.index("blow")
+        self.assertEqual(self.calls[i:i+3], ["blow", .02, "release"])
 
     def test_reject_outside_waypoint_before_pick(self):
         with self.assertRaises(ValueError):

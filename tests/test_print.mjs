@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
-import {printPages} from "../editor/print.js";
+import {deploymentGuide} from "../editor/deployment.js";
+import {marker, printPages} from "../editor/print.js";
 
 const makeBundle = () => ({
   stage:{size_mm:[300,200],cell_mm:25,actors:{Kit:{marker_id:0,print_size_mm:[75,50],pickup_offset_mm:[15,-3],image:null}}},
@@ -18,6 +19,58 @@ test("A4 board sheets carry adjacent measured bounds; A3 landscape keeps the who
   assert.deepEqual(a3.map(p=>p.filename),["board-r1-c1.svg","actors-1.svg"]);
   assert.match(a3[0].svg,/width="420mm" height="297mm"/);
   assert.match(a3[0].svg,/A &amp; B/);
+});
+
+test("the placement overlay preserves the board scale without printing the squares",()=>{
+  const bundle = makeBundle();
+  Object.assign(bundle.stage.actors.Kit, {kind:"actor",start_mm:[50,25]});
+  const [page] = printPages(bundle,{paper:"A3",orientation:"landscape",content:"overlay"});
+  assert.equal(page.filename,"overlay-r1-c1.svg");
+  assert.match(page.svg,/viewBox="0 0 300 200"/);
+  assert.match(page.svg,/translate\(50 175\).*ID 0/);
+  assert.match(page.svg,/50 mm 校尺/);
+  assert.doesNotMatch(page.svg,/id="checks"|width="100%" height="100%" fill="white"/);
+});
+
+test("the setup guide distinguishes card pickup points from sticker centers and outer tags",()=>{
+  const bundle = makeBundle();
+  Object.assign(bundle.stage.actors.Kit, {kind:"actor",start_mm:[50,25]});
+  bundle.stage.actors.Token = {kind:"prop",marker_id:8,start_mm:[70,160],
+    print_size_mm:[32,32],pickup_offset_mm:[-3,3]};
+  bundle.stage.health_bars = [{name:"血槽",actor:"Kit",tokens:["Token"],origin_mm:[50,140],size_mm:[40,40]}];
+  const guide = deploymentGuide(bundle, marker);
+  assert.match(guide,/<td>\(50, 25\)<\/td><td>\(35, 28\)<\/td>/);
+  assert.ok(guide.includes(marker(0,35,172,50)));
+  assert.ok(guide.includes(marker(8,73,43,32,true)));
+  assert.match(guide,/ID 45 · 左下外侧，方片中心 \(-12, 12\)/);
+  assert.match(guide,/ID 47 · 右上外侧，方片中心 \(312, 188\)/);
+  assert.ok(guide.includes(marker(49,12,12,24)));
+  assert.match(guide,/ID 49 水平固定在吸盘正上方/);
+  assert.match(guide,/高位转正/);
+  assert.match(guide,/三帧一致/);
+  bundle.stage.card_margin_mm = 2;
+  assert.match(deploymentGuide(bundle, marker),/每边预留 2 mm/);
+});
+
+test("the setup guide marks the bounded pickup zone without changing the print",()=>{
+  const bundle = makeBundle();
+  Object.assign(bundle.stage.actors.Kit,{kind:"actor",start_mm:[50,25]});
+  Object.assign(bundle.stage,{setup_bounds_mm:[[20,20],[280,145]],park_mm:[260,145]});
+  const guide=deploymentGuide(bundle,marker);
+  assert.match(guide,/x="20" y="55" width="260" height="125" fill="none"/);
+  assert.match(guide,/停靠点 \(260, 145\)/);
+  assert.match(guide,/互不重叠/);
+});
+
+test("the overlay draws one stack marker for a shared discard site",()=>{
+  const bundle = makeBundle();
+  Object.assign(bundle.stage.actors.Kit, {kind:"actor",start_mm:[50,25]});
+  bundle.stage.actors.One = {kind:"prop",marker_id:1,start_mm:[150,150]};
+  bundle.stage.actors.Two = {kind:"prop",marker_id:2,start_mm:[180,150]};
+  bundle.stage.health_bars = [{name:"血槽",actor:"Kit",tokens:["One","Two"],origin_mm:[140,140],size_mm:[60,35]}];
+  bundle.show.steps = ["One","Two"].map(actor=>({op:"move",actor,to_mm:[230,150]}));
+  const [page] = printPages(bundle,{paper:"A3",orientation:"landscape",content:"overlay"});
+  assert.equal((page.svg.match(/叠 ×2/g) || []).length,1);
 });
 
 test("cards get additional pages instead of shrinking; invalid physical sizes report the actor",()=>{

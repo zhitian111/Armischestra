@@ -2,7 +2,7 @@
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from math import hypot, isfinite
+from math import atan2, degrees, hypot, isfinite
 from os import PathLike, fspath
 
 Point = tuple[float, float]
@@ -88,10 +88,16 @@ class MarkerCamera:
     specs_by_actor: Mapping[str, MarkerSpec]
     read_markers: MarkerReader
 
-    def locate(self, actor: str) -> Point:
+    def locate(self, actor: str, *, observed=None) -> Point:
         """Locate from a fresh observation, with corners in decoded ArUco order."""
+        pickup, _ = self.locate_pose(actor, observed=observed)
+        return pickup
+
+    def locate_pose(self, actor: str, *, observed=None) -> tuple[Point, float]:
+        """Return the pickup XY and the printed marker's angle from board +X."""
         spec = self.specs_by_actor[actor]
-        observed = self.read_markers()
+        if observed is None:
+            observed = self.read_markers()
         if spec.marker_id not in observed:
             raise MarkerMissing(f"本帧未看到 {actor} 的标记 {spec.marker_id}")
         corners = [self.board_map.to_board(p) for p in observed[spec.marker_id]]
@@ -104,7 +110,7 @@ class MarkerCamera:
         length = hypot(dx, dy)
         ux, uy = dx / length, dy / length
         right, up = spec.pickup_offset_mm
-        return center_x + right*ux - up*uy, center_y + right*uy + up*ux
+        return (center_x + right*ux - up*uy, center_y + right*uy + up*ux), degrees(atan2(dy, dx))
 
 
 def aruco_markers(frame) -> dict[int, list[Point]]:

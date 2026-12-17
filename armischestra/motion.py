@@ -25,12 +25,13 @@ class Point:
 
 Height = Literal["high", "low"]
 PumpMode = Literal["suck", "release", "blow"]
+MAX_BLOW_SECONDS = 0.04
 
 
 class Arm(Protocol):
     def move_xy(self, x: float, y: float) -> None: ...
     def push_xy(self, x: float, y: float, *, object_at: Point) -> None: ...
-    def set_height(self, level: Height) -> None: ...
+    def set_height(self, level: Height, *, offset_mm: float = 0) -> None: ...
     def pump(self, mode: PumpMode) -> None: ...
 
 
@@ -48,6 +49,7 @@ class Motion:
         release_seconds: float = 0.0,
         blow_seconds: float = 0.0,
         contact_push_enabled: bool = True,
+        stack_card_thickness_mm: float = 0,
     ) -> None:
         if not all(_finite(v) and v > 0 for v in (width_mm, height_mm)):
             raise ValueError("舞台长宽必须为正数")
@@ -59,7 +61,10 @@ class Motion:
         self.wait = wait
         self.grip_seconds = grip_seconds
         self.release_seconds = release_seconds
-        self.blow_seconds = blow_seconds
+        self.blow_seconds = min(blow_seconds, MAX_BLOW_SECONDS)
+        if not _finite(stack_card_thickness_mm) or stack_card_thickness_mm < 0:
+            raise ValueError("血块叠层厚度须为非负有限数值")
+        self.stack_card_thickness_mm = stack_card_thickness_mm
         if type(contact_push_enabled) is not bool:
             raise ValueError("contact_push_enabled 应为 true 或 false")
         self.contact_push_enabled = contact_push_enabled
@@ -73,25 +78,51 @@ class Motion:
         self.arm.set_height("high")
         self.arm.move_xy(at.x, at.y)
 
-    def carry(self, source: Point, target: Point, via: Sequence[Point] = ()) -> None:
+    def stack_offset(self, layers: int) -> float:
+        if type(layers) is not int or layers < 0:
+            raise ValueError("叠放层数须为非负整数")
+        if layers and not self.stack_card_thickness_mm:
+            raise ValueError("请填写实测血块单层厚度 stack_card_thickness_mm")
+        return layers * self.stack_card_thickness_mm
+
+    def carry(self, source: Point, target: Point, via: Sequence[Point] = (),
+              *, pick_layers: int = 0, drop_layers: int = 0,
+              orient_for_pick: Callable[[], None] | None = None,
+              orient_for_drop: Callable[[], None] | None = None) -> None:
         # Validate the entire path before the first arm command.
         route = [*via, target]
         self.check_point(source)
         for point in route:
             self.check_point(point)
+        pick_offset = self.stack_offset(pick_layers)
+        drop_offset = self.stack_offset(drop_layers)
 
         self.park(source)
-        self.arm.set_height("low")
+        if orient_for_pick is not None:
+            orient_for_pick()
+        if pick_offset:
+            self.arm.set_height("low", offset_mm=pick_offset)
+        else:
+            self.arm.set_height("low")
         self.arm.pump("suck")
         self.wait(self.grip_seconds)
         self.arm.set_height("high")
         for point in route:
             self.arm.move_xy(point.x, point.y)
-        self.arm.set_height("low")
+        if orient_for_drop is not None:
+            orient_for_drop()
+        if drop_offset:
+            self.arm.set_height("low", offset_mm=drop_offset)
+        else:
+            self.arm.set_height("low")
         if self.blow_seconds:
-            self.arm.pump("blow")
-            self.wait(self.blow_seconds)
-        self.arm.pump("release")
+            try:
+                self.arm.pump("blow")
+                self.wait(self.blow_seconds)
+            finally:
+                self.arm.pump("release")
+        else:
+            self.arm.pump("release")
         self.wait(self.release_seconds)
         self.arm.set_height("high")
 
@@ -205,24 +236,26 @@ class HardwareArm:
         self.read_xy = read_xy
         self.move_xyz = move_xyz
         self.set_pump = set_pump
-        self._level: Height | None = None
+        self._level: tuple[Height, float] | None = None
 
-    def set_height(self, level: Height) -> None:
-        if self._level == level:
+    def set_height(self, level: Height, *, offset_mm: float = 0) -> None:
+        if self._level == (level, offset_mm):
             return
-        z = self.heights[level]
+        z = self.heights[level] + offset_mm
+        if offset_mm and (level != "low" or not 0 < offset_mm < self.heights["high"] - self.heights["low"]):
+            raise ValueError("血块叠层高度须低于运输高位，且 Z 轴须向上")
         self._level = None
         current = self.read_xy()
         self.move_xyz(current.x, current.y, z)
-        self._level = level
+        self._level = (level, offset_mm)
 
     def move_xy(self, x: float, y: float) -> None:
-        if self._level != "high":
+        if self._level != ("high", 0):
             raise RuntimeError("横向移动前需先到达高位")
         self._translate(x, y, "high")
 
     def push_xy(self, x: float, y: float, *, object_at: Point) -> None:
-        if self._level != "low":
+        if self._level != ("low", 0):
             raise RuntimeError("接触推移前必须下降到实测接触高度")
         self._translate(x, y, "low")
 
@@ -230,7 +263,7 @@ class HardwareArm:
         dest = self.mapping.transform(Point(x, y))
         self._level = None
         self.move_xyz(dest.x, dest.y, self.heights[level])
-        self._level = level
+        self._level = (level, 0)
 
     def pump(self, mode: PumpMode) -> None:
         self.set_pump(mode)

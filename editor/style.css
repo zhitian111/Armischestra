@@ -885,7 +885,20 @@ dialog::backdrop {
   background: #c84139;
 }
 
-.deployment svg { width: 100%; display: block; fill: #344d3b; font: 13px system-ui, sans-serif; }
+.deployment svg { width: 100%; display: block; fill: #344d3b; font: 11px system-ui, sans-serif; }
+dialog:has(.deployment) { width: min(710px, 94vw); }
 .deployment h3 { font-size: 15px; margin: 14px 0 4px; }
-.deployment p, .deployment ol { font-size: 13px; line-height: 1.65; margin: 6px 0; }
-.deployment ol { display: grid; grid-template-columns: repeat(2,1fr); padding-left: 22px; gap: 0 24px; }
+.deployment p, .deployment ul { font-size: 13px; line-height: 1.65; margin: 6px 0; }
+.deployment ul { padding-left: 20px; }
+.setup-zone { fill: none; stroke: #a88147; stroke-width: .7; stroke-dasharray: 2 1; }
+.setup-card { fill: #fffefa; stroke: #7d8d7c; stroke-width: .65; }
+.setup-cross { stroke: #a8732c; stroke-width: .9; }
+.setup-drop { fill: #a32c30; }
+.setup-drop circle { fill: none; stroke: currentColor; color: #a32c30; }
+.setup-tool-tag { display: flex; align-items: center; gap: 12px; }
+.setup-tool-tag svg { width: 48px; flex: 0 0 48px; }
+.setup-table { overflow-x: auto; }
+.setup-table table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+.setup-table caption { text-align: left; color: #52634f; }
+.setup-table th, .setup-table td { text-align: left; padding: 5px 8px; border-bottom: 1px solid #e3e7dc; }
+.setup-table thead { background: #f1f3ed; }

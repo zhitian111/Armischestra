@@ -3,7 +3,7 @@
 import json
 import math
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Protocol
 
@@ -34,6 +34,8 @@ class Actor:
     marker_id: int
     pickup_offset: Point
     kind: str = "actor"
+    size: Point | None = None
+    marker_offset: Point = Point(0, 0)
 
 
 @dataclass(frozen=True)
@@ -61,10 +63,18 @@ class Stage:
     tolerance: float
     actors: dict[str, Actor]
     health_bars: tuple[HealthBar, ...] = ()
+    discard_stack: Point | None = None
+    setup_bounds: tuple[Point, Point] | None = None
 
     def check(self, point):
         if not (0 <= point.x <= self.width and 0 <= point.y <= self.height):
             raise ValueError(f"坐标 {point} 超出了棋盘")
+
+    def setup_allowed(self, point):
+        if self.setup_bounds is None:
+            return True
+        lo, hi = self.setup_bounds
+        return lo.x <= point.x <= hi.x and lo.y <= point.y <= hi.y
 
 
 @dataclass(frozen=True)
@@ -74,6 +84,9 @@ class Move:
     via: tuple[Point, ...]
     method: str = "carry"
     push_back_mm: float | None = None
+    pick_layers: int = 0
+    drop_layers: int = 0
+    stack_top: str | None = None
 
 
 @dataclass(frozen=True)
@@ -90,6 +103,7 @@ class Wait:
 class Show:
     title: str
     steps: tuple[Move | Cue | Wait, ...]
+    reset_after_show: bool = False
 
 
 def load_stage(path):
@@ -141,6 +155,9 @@ def parse_stage(raw):
     width, height = size.x, size.y
     cell = number(raw["cell_mm"], "cell_mm")
     tolerance = number(raw["placement_tolerance_mm"], "placement_tolerance_mm")
+    margin = number(raw.get("card_margin_mm", 0), "card_margin_mm")
+    if margin < 0:
+        raise ValueError("纸卡每边余量不能为负")
     if min(width, height, cell) <= 0 or tolerance < 0:
         raise ValueError("棋盘和格子尺寸必须大于零，位置容差不能为负")
     actors = {}
@@ -157,18 +174,47 @@ def parse_stage(raw):
         if kind not in ("actor", "prop"):
             raise ValueError(f"{name} 类型应为角色 actor 或道具 prop")
         ids.add(marker)
+        size = xy(values["print_size_mm"], "print_size_mm") if "print_size_mm" in values else None
+        if size:
+            # The editor still prints the original artwork. Only enlarge its keep-out area.
+            size = Point(size.x + 2 * margin, size.y + 2 * margin)
         actors[name] = Actor(xy(values["start_mm"], "start_mm"), marker,
-                             xy(values["pickup_offset_mm"], "pickup_offset_mm"), kind)
+                             xy(values["pickup_offset_mm"], "pickup_offset_mm"), kind, size,
+                             xy(values.get("marker_offset_mm", [0, 0]), "marker_offset_mm"))
     if not actors:
         raise ValueError("舞台至少需要一个角色")
     bars = parse_health_bars(raw.get("health_bars", []), actors)
-    stage = Stage(width, height, cell, xy(raw["park_mm"], "park_mm"), tolerance, actors, bars)
+    stack = xy(raw["discard_stack_mm"], "discard_stack_mm") if "discard_stack_mm" in raw else None
+    bounds = None
+    if "setup_bounds_mm" in raw:
+        lo, hi = (xy(pt, "setup_bounds_mm") for pt in raw["setup_bounds_mm"])
+        if not (0 <= lo.x < hi.x <= width and 0 <= lo.y < hi.y <= height):
+            raise ValueError("摆位吸点范围须为棋盘内的左下、右上两点")
+        bounds = (lo, hi)
+    stage = Stage(width, height, cell, xy(raw["park_mm"], "park_mm"), tolerance, actors, bars, stack, bounds)
+    if stack is not None:
+        stage.check(stack)
+        if not bars or any(bar.contains(stack) for bar in bars):
+            raise ValueError("弃血叠放点须位于血条之外，且工程须有血块")
+        for bar in bars:
+            for token in bar.tokens:
+                card = actors[token]
+                if card.size is not None:
+                    cx = stack.x - card.pickup_offset.x - card.marker_offset.x
+                    cy = stack.y - card.pickup_offset.y - card.marker_offset.y
+                    hx, hy = card.size.x / 2, card.size.y / 2
+                    stage.check(Point(cx - hx, cy - hy))
+                    stage.check(Point(cx + hx, cy + hy))
+                if any(_overlap(card, stack, actor, actor.start) for actor in actors.values()):
+                    raise ValueError("开场时弃血叠放点须与纸卡留有间隙")
     for bar in bars:
         stage.check(bar.origin)
         stage.check(Point(bar.origin.x + bar.size.x, bar.origin.y + bar.size.y))
     stage.check(stage.park)
     for actor in actors.values():
         stage.check(actor.start)
+        if not stage.setup_allowed(actor.start):
+            raise ValueError(f"ID {actor.marker_id} 的开场吸点在摆位范围外")
     return stage
 
 
@@ -215,11 +261,92 @@ def parse_show(raw, stage):
             steps.append(Wait(seconds))
         else:
             raise ValueError(f"第 {i} 步出现未知动作 {item['op']}")
-    return Show(raw["title"], tuple(steps))
+    reset = raw.get("reset_after_show", False)
+    if type(reset) is not bool:
+        raise ValueError("reset_after_show 应为 true 或 false")
+    show = Show(raw["title"], tuple(steps), reset)
+    execution_steps(stage, show)
+    return show
+
+
+def _overlap(a, first, b, second, clearance=0):
+    if a.size is None or b.size is None:
+        return first == second
+    dx = first.x - a.pickup_offset.x - a.marker_offset.x - second.x + b.pickup_offset.x + b.marker_offset.x
+    dy = first.y - a.pickup_offset.y - a.marker_offset.y - second.y + b.pickup_offset.y + b.marker_offset.y
+    return (abs(dx) < (a.size.x + b.size.x) / 2 + clearance
+            and abs(dy) < (a.size.y + b.size.y) / 2 + clearance)
+
+
+def execution_steps(stage, show):
+    """Plan the same show, stack levels and reset for rehearsal and hardware."""
+    stack_at = stage.discard_stack
+    blood = {token for bar in stage.health_bars for token in bar.tokens}
+    positions = {name: actor.start for name, actor in stage.actors.items()}
+    steps = []
+    stack = []
+    moved = {}
+
+    def append_move(step):
+        name = step.actor
+        source = positions[name]
+        pick = drop = 0
+        top = None
+        if stack_at is not None and (source == stack_at or step.to == stack_at):
+            if name not in blood or step.method != "carry" or source == step.to:
+                raise ValueError("弃血叠放点只允许单张血块吸移")
+            if source == stack_at:
+                if not stack or stack[-1] != name:
+                    raise ValueError(f"「{name}」位于叠放点下层，须先取走顶层血块")
+                stack.pop()
+                pick = len(stack)
+            else:
+                if any(other not in stack and other != name and
+                       _overlap(stage.actors[name], stack_at, stage.actors[other], point)
+                       for other, point in positions.items()):
+                    raise ValueError("弃血叠放点被其他纸卡占用")
+                drop = len(stack)
+                top = stack[-1] if stack else None
+                stack.append(name)
+        elif stack and any(_overlap(stage.actors[name], step.to, stage.actors[token], stack_at)
+                           for token in stack):
+            raise ValueError(f"「{name}」的落位碰到弃血叠放区内的血块")
+        positions[name] = step.to
+        steps.append(replace(step, pick_layers=pick, drop_layers=drop, stack_top=top))
+
+    for step in show.steps:
+        if isinstance(step, Move):
+            moved.pop(step.actor, None)
+            moved[step.actor] = None
+            append_move(step)
+        else:
+            steps.append(step)
+    if not show.reset_after_show:
+        return steps
+
+    pending = [name for name in reversed(moved) if positions[name] != stage.actors[name].start]
+    if pending:
+        steps.append(Cue("演出结束 · 纸卡自动归位"))
+    while pending:
+        for name in pending:
+            actor = stage.actors[name]
+            if name in stack and name != stack[-1]:
+                continue
+            if any(other != name and _overlap(actor, actor.start, stage.actors[other], point)
+                   for other, point in positions.items()):
+                continue
+            append_move(Move(name, actor.start, ()))
+            pending.remove(name)
+            break
+        else:
+            raise ValueError("自动归位的开场位置被占用，请在演出末尾安排清空或归位动作")
+    if steps and len(steps) > len(show.steps):
+        steps.append(Cue("纸卡已归位"))
+    return steps
 
 
 class Camera(Protocol):
-    def locate(self, actor: str) -> Point: ...
+    def locate(self, actor: str, *, height_mm: float = 0) -> Point: ...
 
 
 def _clearance_point(tool: Point, stage: Stage, distance: float) -> Point:
@@ -238,10 +365,21 @@ def check_push_capability(show: Show, contact_push_enabled: bool):
         raise ValueError("此剧本含接触推移。请实测后设置 arm.contact_push_enabled 为 true，或将推移步骤改为吸移")
 
 
-def perform(show: Show, stage: Stage, *, motion: Motion, camera: Camera,
+def check_stack_start(stage, locate):
+    if stage.discard_stack is None:
+        return
+    for bar in stage.health_bars:
+        for token in bar.tokens:
+            actual = locate(token)
+            start = stage.actors[token].start
+            if math.hypot(actual.x - start.x, actual.y - start.y) > stage.tolerance:
+                raise ValueError(f"开场前请把「{token}」放回原位并清空弃血叠放点")
+
+
+def perform(show: Show, stage: Stage, *, motion: Motion, camera: Camera | None,
             cue: Callable[[str], None], wait: Callable[[float], None],
-            occlusion_clearance_mm: float | None = None):
-    """Observe in place. A missing marker can trigger one high clearance move and retry."""
+            occlusion_clearance_mm: float | None = None, on_landing=None):
+    """Execute from opening coordinates, or use live observations when supplied."""
     clearance = stage.cell if occlusion_clearance_mm is None else occlusion_clearance_mm
     if number(clearance, "occlusion_clearance_mm") < 0:
         raise ValueError("occlusion_clearance_mm 不能为负")
@@ -249,33 +387,53 @@ def perform(show: Show, stage: Stage, *, motion: Motion, camera: Camera,
 
     tool = None
 
-    def observe(actor):
+    def observe(actor, offset=0):
         nonlocal tool
+        def locate():
+            return camera.locate(actor, height_mm=offset) if offset else camera.locate(actor)
         try:
-            return camera.locate(actor)
+            return locate()
         except MarkerMissing:
             if not clearance:
                 raise
             tool = stage.park if tool is None else _clearance_point(tool, stage, clearance)
             motion.park(tool)
-            return camera.locate(actor)
+            return locate()
 
-    for i, step in enumerate(show.steps, start=1):
+    def check_position(actual, expected, label="位置"):
+        error = math.hypot(actual.x - expected.x, actual.y - expected.y)
+        if not math.isfinite(error) or error > stage.tolerance:
+            raise ValueError(f"{label}偏差 {error:.1f} mm，允许 {stage.tolerance:g} mm")
+
+    steps = execution_steps(stage, show)
+    if camera is not None:
+        check_stack_start(stage, camera.locate)
+    positions = {name: actor.start for name, actor in stage.actors.items()}
+    for i, step in enumerate(steps, start=1):
         if isinstance(step, Cue):
             cue(step.text)
         elif isinstance(step, Wait):
             wait(step.seconds)
         else:
             try:
-                source = observe(step.actor)
+                pick_offset = motion.stack_offset(step.pick_layers)
+                drop_offset = motion.stack_offset(step.drop_layers)
+                source = positions[step.actor] if camera is None else observe(step.actor, pick_offset)
+                if camera is not None and stage.discard_stack is not None and step.pick_layers:
+                    check_position(source, stage.discard_stack)
+                if camera is not None and step.stack_top:
+                    top = observe(step.stack_top, motion.stack_offset(step.drop_layers - 1))
+                    check_position(top, step.to)
                 if step.method == "push":
                     tool = motion.push(source, step.to, step.push_back_mm)
                 else:
-                    motion.carry(source, step.to, via=step.via)
+                    motion.carry(source, step.to, via=step.via,
+                                 pick_layers=step.pick_layers, drop_layers=step.drop_layers)
                     tool = step.to
-                actual = observe(step.actor)
-                error = math.hypot(actual.x - step.to.x, actual.y - step.to.y)
-                if not math.isfinite(error) or error > stage.tolerance:
-                    raise ValueError(f"放置偏差 {error:.1f} mm，允许 {stage.tolerance:g} mm")
+                if camera is not None:
+                    check_position(observe(step.actor, drop_offset), step.to, "放置")
+                positions[step.actor] = step.to
+                if on_landing:
+                    on_landing(i, step, positions.copy())
             except Exception as exc:
                 raise RuntimeError(f"第 {i} 步移动「{step.actor}」中止：{exc}") from exc

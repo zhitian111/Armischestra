@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import Mock, call, patch
 
-from armischestra.dobot import Device, Dobot, fresh_frame
+from armischestra.dobot import Device, Dobot, fresh_frame, _is_transit
 
 
 def configuration():
@@ -31,6 +31,36 @@ class DobotTest(unittest.TestCase):
                                                call.Sync()])
         self.assertEqual(self.robot.read_xy().x, 100)
 
+    def test_separate_speed_only_for_horizontal_high_transit(self):
+        cfg = dict(configuration(), speed_l_percent=3, transit_speed_l_percent=12)
+        self.robot.device = Device.parse(cfg)
+        self.robot.prepare()
+        start = (20, 40, 10, 0)
+        for end in [(30, 40, 10, 0), (20, 40, 10, 30), (20, 40, 0, 0), (30, 40, 0, 0)]:
+            self.robot.move_xyz(*end[:3], transit=_is_transit(start, end, 10))
+            start = end
+        self.assertEqual([e.args[-1] for e in self.move.MovL.call_args_list],
+                         ["SpeedL=12", "SpeedL=3", "SpeedL=3", "SpeedL=3"])
+        with self.assertRaisesRegex(ValueError, "transit_speed"):
+            Device.parse(dict(cfg, transit_speed_l_percent=101))
+
+    def test_only_exact_successful_kinematic_samples_reused_until_next_prepare(self):
+        self.robot.prepare()
+        ik = self.dashboard.InverseSolution
+        ik.return_value = "0,{0,0,0,0},InverseSolution();"
+        start, end = (0,0,0,42), (20,0,0,42)
+        self.robot.check_pose_segment(start, end)
+        self.robot.check_pose_segment(start, end)
+        self.assertEqual(ik.call_count, 3)
+        self.robot.check_pose_segment(start, (20,0,0,42.001))
+        self.assertEqual(ik.call_count, 5)
+        self.robot.prepare()
+        ik.return_value = "-1,{},InverseSolution();"
+        for _ in range(2):
+            with self.assertRaisesRegex(ValueError, "无法确认"):
+                self.robot.check_pose_segment(start, end)
+        self.assertEqual(ik.call_count, 7)
+
     def test_unconfirmed_motion_or_controller_error_attempts_stop(self):
         self.robot.prepare()
         for reply in ("0,{", "-1,{},Sync();", b"", "0,{},Other();"):
@@ -38,6 +68,13 @@ class DobotTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "Sync"):
                 self.robot.move_xyz(10, 20, 30)
         self.assertEqual(self.dashboard.ResetRobot.call_count, 4)
+
+    def test_pose_accepts_zero_padding_from_mg400_feedback(self):
+        self.dashboard.GetPose.return_value = "0,{212.49,143.08,-158.44,-105.26,0,0},GetPose();"
+        self.assertEqual(self.robot.pose(), (212.49, 143.08, -158.44, -105.26))
+        self.dashboard.GetPose.return_value = "0,{212.49,143.08,-158.44,-105.26,0,15},GetPose();"
+        with self.assertRaisesRegex(ValueError, "GetPose"):
+            self.robot.pose()
 
     def test_output_polarity_and_order(self):
         self.dashboard.ToolDOExecute.side_effect = lambda i, v: f"0,{{}},ToolDOExecute({i},{v});"
@@ -47,7 +84,7 @@ class DobotTest(unittest.TestCase):
         self.assertEqual(self.dashboard.mock_calls,
                          [call.DOExecute(3, 0), call.ToolDOExecute(1, 0),
                           call.ToolDOExecute(1, 1), call.DOExecute(3, 1),
-                          call.ToolDOExecute(1, 1), call.DOExecute(3, 0)])
+                          call.DOExecute(3, 0), call.ToolDOExecute(1, 1)])
 
     def test_disabled_robot_stops_before_queue(self):
         self.dashboard.RobotMode.return_value = "0,{4},RobotMode();"

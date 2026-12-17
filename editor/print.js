@@ -1,4 +1,4 @@
-import { boardCorners } from "./deployment.js";
+import { boardCorners, discardPositions, discardSites, escapeText } from "./deployment.js";
 // Paper, stage, cards and SVG view boxes all use millimetres.
 const PAPERS = { A5: [148, 210], A4: [210, 297], A3: [297, 420], A2: [420, 594] };
 const LEFT = 12, TOP = 20, BOTTOM = 22;
@@ -12,11 +12,6 @@ const DICT_4X4_50 = [
   0x1718, 0x2a28, 0x328c, 0x38b2, 0x24e8, 0x2eeb, 0x2d3f, 0x4b64, 0x502e, 0x5013
 ];
 
-function escapeText(value) {
-  return String(value).replace(/[&<>"']/g, char => ({
-    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
-  })[char]);
-}
 const fmt = n => Number(n.toFixed(4));
 function positivePair(pair, name) {
   if (!Array.isArray(pair) || pair.length !== 2 || !pair.every(n => Number.isFinite(n) && n > 0))
@@ -50,10 +45,10 @@ function ruler(y) {
     '<text x="65" y="'+(y+0.8)+'" font-size="3">50 mm 校尺</text>';
 }
 
-function sheetSvg(g, title, section, body, note, number) {
+function sheetSvg(g, title, section, body, note, number, transparent = false) {
   return `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${g.width}mm" height="${g.height}mm" viewBox="0 0 ${g.width} ${g.height}">
 <title>${escapeText(title)} · ${escapeText(section)}</title>
-<rect width="100%" height="100%" fill="white"/>
+${transparent ? "" : '<rect width="100%" height="100%" fill="white"/>'}
 <g font-family="sans-serif" fill="${INK}">
 <svg x="12" y="6" width="${g.width-72}" height="9" overflow="hidden"><text y="6" font-size="4.5" font-weight="bold">${escapeText(title)}</text></svg>
 <text x="${g.width-12}" y="12" font-size="3.8" text-anchor="end">${escapeText(section)}</text>
@@ -72,7 +67,7 @@ function tileStep(length, limit, cell) {
 }
 
 // Clip to the current physical sheet so the same world coordinates stay aligned at seams.
-function stagingOverlay(stage, x, y, tw, th) {
+function stagingOverlay(stage, x, y, tw, th, includeActors, drops) {
   const upper = y + th;
   const regions = (stage.reserves || []).filter(r => {
     const [rx,ry] = r.origin_mm, [rw,rh] = r.size_mm;
@@ -93,17 +88,23 @@ function stagingOverlay(stage, x, y, tw, th) {
 <svg x="${left+1}" y="${top+.4}" width="${Math.max(.1,bw-2)}" height="${Math.max(.1,bh-1)}" overflow="hidden"><text y="3" font-size="2.8" font-weight="bold" fill="#9a2229" stroke="white" stroke-width=".65" paint-order="stroke">${escapeText(bar.name)} · ${escapeText(bar.actor)} · ${bar.tokens.length} 格</text></svg>`);
   }
   for (const [name,a] of Object.entries(stage.actors || {})){
-    if(a.kind !== "prop") continue;
+    if(a.kind !== "prop" && !includeActors) continue;
     const [ax,ay]=a.start_mm;
     if(ax < x || ay < y || ax > x+tw || ay > upper)continue;
     const px=ax-x, py=upper-ay;
     const ink=tokenNames.has(name)?"#a32c30":"#8a390a";
     strokes.push(`<g transform="translate(${px} ${py})"><path d="M-2 0h4 M0 -2v4" fill="none" stroke="${tokenNames.has(name)?ink:"#e29d46"}" stroke-width=".55"/><text x="2" y="-1" font-size="2.8" fill="${ink}" stroke="white" stroke-width=".6" paint-order="stroke">ID ${a.marker_id}</text></g>`);
   }
+  for (const {ids,point:[ax,ay]} of drops) {
+    if(ax < x || ay < y || ax > x+tw || ay > upper) continue;
+    strokes.push(`<g transform="translate(${ax-x} ${upper-ay})"><circle r="1.6" fill="none" stroke="#a32c30" stroke-width=".55"/><text x="2.5" y="-1" font-size="2.8" fill="#a32c30" stroke="white" stroke-width=".6" paint-order="stroke">${ids.length > 1 ? "叠 ×"+ids.length : "弃 "+ids[0]}</text></g>`);
+  }
   return strokes.length ? `<svg x="${LEFT}" y="${TOP}" width="${tw}" height="${th}" viewBox="0 0 ${tw} ${th}" overflow="hidden">${strokes.join("")}</svg>` : "";
 }
 
-function boardSheets(stage, g) {
+function boardSheets(bundle, g, overlay = false) {
+  const {stage} = bundle;
+  const drops = overlay ? discardSites(discardPositions(bundle)) : [];
   const [w,h] = positivePair(stage.size_mm, "棋盘");
   const c = stage.cell_mm;
   if (!Number.isFinite(c) || c <= 0) throw new Error("棋盘格距须为正数");
@@ -115,8 +116,8 @@ function boardSheets(stage, g) {
     for (let col=0; col<cols; ++col) {
       const x = col*stepX, y = row*stepY;
       const tw = Math.min(w-x,stepX), th = Math.min(h-y,stepY);
-      const section = '棋盘 · 第 '+(row+1)+' 行 / '+(col+1)+' 列';
-      const note = '按裁切线拼接 · 左下角为原点 · X '+fmt(x)+'–'+fmt(x+tw)+' mm / Y '+fmt(y)+'–'+fmt(y+th)+' mm';
+      const section = (overlay?'摆位叠层':'棋盘')+' · 第 '+(row+1)+' 行 / '+(col+1)+' 列';
+      const note = (overlay?'对齐现有棋盘':'按裁切线拼接')+' · 左下角为原点 · X '+fmt(x)+'–'+fmt(x+tw)+' mm / Y '+fmt(y)+'–'+fmt(y+th)+' mm';
       const tip = Math.min(7, tw/3, th/3);
       const labels = boardCorners([w,h]).filter(c =>
         (c.x ? col === cols-1 : col === 0) && (c.y ? row === rows-1 : row === 0)
@@ -124,12 +125,13 @@ function boardSheets(stage, g) {
         const dx = c.x ? -1 : 1, dy = c.y ? 1 : -1;
         return `<g transform="translate(${LEFT+(c.x ? tw : 0)} ${TOP+(c.y ? 0 : th)})"><path d="M0 0 l${dx*tip} ${dy*tip/3} l${-dx*tip*2/3} ${dy*tip*2/3} Z" fill="#bf5026"/><text x="${dx*tip*.47}" y="${dy*tip*.47+tip*.15}" fill="white" text-anchor="middle" font-size="${tip*.42}">${c.id}</text></g>`;
       }).join("");
-      const body = `<defs><pattern id="checks" x="0" y="0" width="${2*c}" height="${2*c}" patternUnits="userSpaceOnUse"><path d="M0 0h${c}v${c}H0z M${c} ${c}h${c}v${c}h-${c}z" fill="#000"/></pattern></defs>
-<g transform="translate(${LEFT-x} ${TOP+th+y}) scale(1 -1)"><rect x="${x}" y="${y}" width="${tw}" height="${th}" fill="url(#checks)"/></g>
-${stagingOverlay(stage,x,y,tw,th)}
-${labels}
+      const grid = `<defs><pattern id="checks" x="0" y="0" width="${2*c}" height="${2*c}" patternUnits="userSpaceOnUse"><path d="M0 0h${c}v${c}H0z M${c} ${c}h${c}v${c}h-${c}z" fill="#000"/></pattern></defs>
+<g transform="translate(${LEFT-x} ${TOP+th+y}) scale(1 -1)"><rect x="${x}" y="${y}" width="${tw}" height="${th}" fill="url(#checks)"/></g>`;
+      const body = `${overlay ? "" : grid}
+${stagingOverlay(stage,x,y,tw,th,overlay,drops)}
+${overlay ? "" : labels}
 ${cutMarks(LEFT,TOP,tw,th)}`;
-      pages.push({section, body, note, filename: 'board-r'+(row+1)+'-c'+(col+1)+'.svg'});
+      pages.push({section, body, note, filename: (overlay?'overlay':'board')+'-r'+(row+1)+'-c'+(col+1)+'.svg'});
     }
   }
   return pages;
@@ -216,20 +218,20 @@ function cardSheetParts(stage, g, separate) {
 
 export function printPages(bundle, {paper="A4", orientation="portrait", content="all", separateMarkers=false}={}) {
   const g = paperGeometry(paper, orientation);
-  if (!["all","board","actors","calibration"].includes(content)) throw new Error("未选择打印内容");
+  if (!["all","board","overlay","actors","calibration"].includes(content)) throw new Error("未选择打印内容");
   const pages = [
     ...(content==="calibration" ? packCards(
-      ["左下 · 贴左侧","右下 · 贴右侧","右上 · 贴右侧","左上 · 贴左侧","吸盘 · 中心朝上"].map((name,i) => ({
+      ["左下 · 贴左侧","右下 · 贴右侧","右上 · 贴右侧","左上 · 贴左侧","吸盘 · 码面朝上"].map((name,i) => ({
         name, w:24, h:24, labelW:48, lines:[(45+i)+" · "+name],
         draw:(x,y)=>marker(45+i,x+12,y+12,24)
       })), g,"自动标定码","calibration","按裁切线保留 24 mm 白底 · 黑框 18 mm · 四个棋盘码保持印刷朝向"
     ) : []),
-    ...(["all","board"].includes(content) ? boardSheets(bundle.stage,g) : []),
+    ...(["all","board","overlay"].includes(content) ? boardSheets(bundle,g,content==="overlay") : []),
     ...(["all","actors"].includes(content) ? cardSheetParts(bundle.stage,g,separateMarkers) : [])
   ];
   return pages.map(({section,body,note,filename},i) => ({
     title: section, filename, width:g.width, height:g.height,
-    svg: sheetSvg(g,bundle.show.title,section,body,note,paper+' · '+(i+1)+' / '+pages.length)
+    svg: sheetSvg(g,bundle.show.title,section,body,note,paper+' · '+(i+1)+' / '+pages.length,content==="overlay")
   }));
 }
 
@@ -250,7 +252,7 @@ export function printStage(bundle, options={}) {
   const button = doc.querySelector("button");
   button.onclick = () => child.print();
   const check = doc.querySelector('#separate');
-  check.parentElement.hidden = ['board','calibration'].includes(options.content);
+  check.parentElement.hidden = ['board','overlay','calibration'].includes(options.content);
   check.checked = Boolean(options.separateMarkers);
   const main = doc.querySelector('main');
   function render(pages) {

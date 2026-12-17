@@ -5,6 +5,7 @@
     "contact_push_enabled": false,
     "high_z_mm": null,
     "low_z_mm": null,
+    "stack_card_thickness_mm": null,
     "grip_seconds": null,
     "release_seconds": null,
     "blow_seconds": 0

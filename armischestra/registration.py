@@ -1,10 +1,13 @@
 """Automatic XY registration with four board tags and an axial tool tag."""
 import math
+from contextlib import nullcontext
+from dataclasses import dataclass
 
 import cv2
 import numpy as np
 
 from .hardware import build_camera
+from .initialization import CardPose, read_layout, stable_flat_layout, stable_layout
 from .motion import Point
 from .show import number
 from .vision import aruco_markers
@@ -57,44 +60,14 @@ def lens_profile(stage, photos=(), *, frames=()):
     return dict(size_px=list(size), matrix=k.tolist(), distortion=dist.ravel().tolist(), rms_px=rms)
 
 
-class StageView:
-    def __init__(self, stage, lens, read_frame):
-        self.stage = stage
-        self.read_frame = read_frame
-        self.size = tuple(lens["size_px"])
-        self.k = np.array(lens["matrix"], dtype=float)
-        self.dist = np.array(lens["distortion"], dtype=float)
-        if (self.k.shape != (3, 3) or not np.isfinite(self.k).all()
-                or min(self.k[0, 0], self.k[1, 1]) <= 0
-                or self.dist.size not in (4, 5, 8, 12, 14) or not np.isfinite(self.dist).all()):
-            raise ValueError("镜头参数无效")
-        if any(a.marker_id in (*BOARD_IDS, TOOL_ID) for a in stage.actors.values()):
-            raise ValueError("自动模式下角色和道具请使用 ID 0–44")
-        tags = self.snapshot()
-        self.reference = board_pixels(tags)
-        world = board_points(stage)
-        ok, r, t = cv2.solvePnP(world, self.reference, self.k, self.dist)
-        if not ok:
-            raise ValueError("棋盘姿态无法确定")
-        expected = cv2.projectPoints(world, r, t, self.k, self.dist)[0].reshape(-1, 2)
-        if np.linalg.norm(expected-self.reference, axis=1).max() > 3:
-            raise ValueError("棋盘码位置与打印尺寸、朝向或镜头参数不符")
-        self.inverse_rotation = cv2.Rodrigues(r)[0].T
-        self.eye = (-self.inverse_rotation @ t).ravel()
-        if self.eye[2] <= 0:
-            raise ValueError("棋盘朝向异常")
-
-    def snapshot(self):
-        frame = self.read_frame()
-        if frame.shape[1::-1] != self.size:
-            raise ValueError("视频分辨率与镜头档案不一致")
-        return aruco_markers(frame)
-
-    def read(self):
-        tags = self.snapshot()
-        if np.linalg.norm(board_pixels(tags)-self.reference, axis=1).max() > 3:
-            raise ValueError("手机或棋盘已移动，请重新开场标定")
-        return tags
+@dataclass(frozen=True)
+class BoardFrame:
+    """Keep the rays and camera extrinsics tied to the same exposure."""
+    tags: dict
+    inverse_rotation: np.ndarray
+    eye: np.ndarray
+    k: np.ndarray
+    dist: np.ndarray
 
     def on_plane(self, pixels, height):
         rays = cv2.undistortPoints(np.array(pixels, dtype=float).reshape(-1,1,2),
@@ -104,22 +77,91 @@ class StageView:
             raise ValueError("标记高度或镜头姿态不合理")
         return (self.eye + directions * ((height-self.eye[2])/directions[:,2:3]))[:,:2]
 
-    def tool(self, height):
-        tags = self.read()
-        if TOOL_ID not in tags:
-            raise ValueError("未看到吸盘码 49")
-        corners = self.on_plane(tags[TOOL_ID], height)
-        sides = np.linalg.norm(corners-np.roll(corners, 1, axis=0), axis=1)
-        if np.max(abs(sides-18)) > 2:
-            raise ValueError("吸盘码尺寸、朝向或码面高度异常")
-        return corners.mean(axis=0)
 
-    def camera(self, tags_provider=None):
+class StageView:
+    def __init__(self, stage, lens, read_frame=None, *, burst=None):
+        self.stage = stage
+        self.read_frame = read_frame
+        self.burst = burst
+        self.on_capture = None
+        self.size = tuple(lens["size_px"])
+        self.k = np.array(lens["matrix"], dtype=float)
+        self.dist = np.array(lens["distortion"], dtype=float)
+        if (self.k.shape != (3, 3) or not np.isfinite(self.k).all()
+                or min(self.k[0, 0], self.k[1, 1]) <= 0
+                or self.dist.size not in (4, 5, 8, 12, 14) or not np.isfinite(self.dist).all()):
+            raise ValueError("镜头参数无效")
+        if any(a.marker_id in (*BOARD_IDS, TOOL_ID) for a in stage.actors.values()):
+            raise ValueError("自动模式下角色和道具请使用 ID 0–44")
+        self.world = board_points(stage)
+
+    def read(self, reader=None):
+        frame = (reader or self.read_frame)()
+        if frame.shape[1::-1] != self.size:
+            raise ValueError("视频分辨率与镜头档案不一致")
+        tags = aruco_markers(frame)
+        if self.on_capture:
+            self.on_capture(frame, tags)
+        return self.solve(tags)
+
+    def solve(self, tags):
+        """Project decoded corners from one exposure, live or recorded."""
+        pixels = board_pixels(tags)
+        ok, r, t = cv2.solvePnP(self.world, pixels, self.k, self.dist)
+        if not ok or not np.isfinite(r).all() or not np.isfinite(t).all():
+            raise ValueError("棋盘姿态无法确定")
+        expected = cv2.projectPoints(self.world, r, t, self.k, self.dist)[0].reshape(-1, 2)
+        if np.linalg.norm(expected-pixels, axis=1).max() > 3:
+            raise ValueError("棋盘码位置与打印尺寸、朝向或镜头参数不符")
+        inverse = cv2.Rodrigues(r)[0].T
+        eye = (-inverse @ t).ravel()
+        if eye[2] <= 0:
+            raise ValueError("棋盘朝向异常")
+        return BoardFrame(tags, inverse, eye, self.k, self.dist)
+
+    def _stable(self, measure, *, flat=False, partial=False):
+        stream = self.burst() if self.burst else nullcontext(self.read_frame)
+        with stream as reader:
+            def sample():
+                return measure(self.read(reader))
+            if flat:
+                return stable_flat_layout(self.stage.actors, sample, partial=partial)
+            return stable_layout(sample)
+
+    def layout(self, piles=None, *, partial=False):
+        def measure(frame):
+            camera = self.camera(lambda: frame)
+            if piles:
+                return piles.observe(camera)
+            return read_layout(self.stage, camera, partial=True)
+        return self._stable(measure, flat=piles is None, partial=partial)
+
+    def tool(self, height):
+        def measure(frame):
+            if TOOL_ID not in frame.tags:
+                raise ValueError("未看到吸盘码 49")
+            corners = frame.on_plane(frame.tags[TOOL_ID], height)
+            sides = np.linalg.norm(corners-np.roll(corners, 1, axis=0), axis=1)
+            if np.max(abs(sides-18)) > 2:
+                raise ValueError("吸盘码尺寸、朝向或码面高度异常")
+            return {TOOL_ID: CardPose(Point(*map(float, corners.mean(axis=0))))}
+        point = self._stable(measure)[TOOL_ID].pickup
+        return np.array([point.x, point.y])
+
+    def camera(self, frame_provider=None):
         # Existing actor logic handles pickup offsets and card rotation in board mm.
+        read = frame_provider or self.read
         def measured():
-            return {i: self.on_plane(q, 0).tolist() for i,q in (tags_provider or self.read)().items()}
+            frame = read()
+            return {i: frame.on_plane(q, 0).tolist() for i,q in frame.tags.items()}
+        def elevated(marker_id, height):
+            frame = read()
+            if marker_id not in frame.tags:
+                return {}
+            return {marker_id: frame.on_plane(frame.tags[marker_id], height).tolist()}
         unit = [[0,0],[1,0],[1,1],[0,1]]
-        return build_camera(self.stage, {"camera":{"corners_px":unit,"corners_mm":unit}}, measured)
+        return build_camera(self.stage, {"camera":{"corners_px":unit,"corners_mm":unit}},
+                            measured, read_elevated=elevated)
 
 
 def register_xy(robot, view, arm, options):

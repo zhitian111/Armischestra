@@ -3,12 +3,40 @@ import unittest
 from itertools import combinations
 from copy import deepcopy
 
-from armischestra.show import parse_stage
+from armischestra.show import Move, execution_steps, load_json, parse_stage
 
-from armischestra.project import example_document, parse_project, rehearse
+from armischestra.project import EXAMPLES, example_document, parse_project, rehearse
+from armischestra.initialization import check_landings
 
 
 class ProjectTest(unittest.TestCase):
+    def test_extra_cut_margin_applies_to_show_and_reset_without_resizing_artwork(self):
+        raw = load_json(EXAMPLES / "schrade-lab.armischestra.json")
+        project = parse_project(raw)
+        self.assertEqual(project.cards["黑龙"]["print_size_mm"], [76, 64])
+        self.assertEqual(check_landings(project.stage, project.show), 3)
+        raw["stage"]["card_margin_mm"] = 0
+        nominal = parse_project(raw)
+        self.assertEqual(check_landings(nominal.stage, nominal.show), 7)
+        raw["stage"]["card_margin_mm"] = 3.5
+        with self.assertRaisesRegex(ValueError, "间隙"):
+            parse_project(raw)
+
+    def test_lab_discard_stack_returns_top_first_and_restores_opening_layout(self):
+        project = parse_project(load_json(EXAMPLES / "schrade-lab.armischestra.json"))
+        stage, show = project.stage, project.show
+        steps = execution_steps(stage, show)
+        drops = [s for s in steps if isinstance(s, Move) and s.to == stage.discard_stack]
+        self.assertEqual([s.drop_layers for s in drops], [0, 1, 2, 3])
+        names = {s.actor for s in drops}
+        resets = [s for s in steps[len(show.steps):] if isinstance(s, Move) and s.actor in names]
+        self.assertEqual([s.actor for s in resets], [s.actor for s in reversed(drops)])
+        self.assertEqual([s.pick_layers for s in resets], [3, 2, 1, 0])
+        sim = rehearse(stage, show)
+        self.assertEqual(sim.actors, {name: a.start for name, a in stage.actors.items()})
+        self.assertEqual(sim.events[-1]["health"], {"艾露猫": 2, "黑龙": 3})
+        self.assertEqual(sim.caption, "纸卡已归位")
+
     def test_portable_document_runs_with_a_new_actor(self):
         bundle = example_document()
         cards = bundle["stage"]["actors"]
